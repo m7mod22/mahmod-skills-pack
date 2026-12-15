@@ -65,7 +65,7 @@ def main():
         for d in sorted(p for p in root.iterdir() if p.is_dir()):
             f = d / "SKILL.md"
             if f.is_file():
-                name, desc = frontmatter(f.read_text(errors="ignore"))
+                name, desc = frontmatter(f.read_text(encoding="utf-8", errors="replace"))
                 name = name or d.name
                 skills.append((name, desc, root))
                 seen.setdefault(name, []).append(root)

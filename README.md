@@ -32,14 +32,23 @@ Persistent, portable, priority-ranked conversation history for Antigravity proje
 
 ## Install on Any Device
 
-### Option 1: Direct Clone + Installer (Linux / macOS)
+### Option 1: One-Command Install (Linux / macOS)
 ```bash
-git clone https://github.com/m7mod22/mahmod-skills-pack.git ~/.gemini/config/plugins/conversation-history
-bash ~/.gemini/config/plugins/conversation-history/install.sh
+git clone https://github.com/m7mod22/mahmod-skills-pack.git ~/.gemini/config/plugins/conversation-history && bash ~/.gemini/config/plugins/conversation-history/install.sh
 ```
 *(Cloning into `~/.gemini/config/plugins/conversation-history` keeps the `conversation-history` plugin paths and hooks working seamlessly.)*
 
-### Option 2: Clone Anywhere & Run Installer
+### Option 2: One-Command Install (Windows PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/m7mod22/mahmod-skills-pack/main/install.ps1 | iex
+```
+Or clone & install explicitly:
+```powershell
+git clone https://github.com/m7mod22/mahmod-skills-pack.git "$env:USERPROFILE\.gemini\config\plugins\conversation-history"; if ($?) { & "$env:USERPROFILE\.gemini\config\plugins\conversation-history\install.ps1" }
+```
+*(Installs the plugin, custom skills, `.cmd` CLI wrappers in `%USERPROFILE%\.local\bin`, and adds it to your User `PATH`. On Windows, the portable project setup, `rules/AGENTS.md`, `history_tool.py`, and all CLI tools work natively; the optional `hooks.json` `sh -c` lifecycle hooks are Unix-oriented.)*
+
+### Option 3: Clone Anywhere & Run Installer
 ```bash
 git clone https://github.com/m7mod22/mahmod-skills-pack.git
 cd mahmod-skills-pack
@@ -47,17 +56,17 @@ bash install.sh
 ```
 
 ### Optional: Exact `tiktoken` Support for `skill-tokens`
-`skill-pack`, `list-skills`, and `skill-audit` run with standard `python3`. For exact `tiktoken` counts in `skill-tokens` (and exact counts in `skill-pack status`):
+`skill-pack`, `list-skills`, and `skill-audit` run with standard Python 3. For exact `tiktoken` counts in `skill-tokens` (and exact counts in `skill-pack status`):
 ```bash
+# Linux / macOS
 uv venv ~/.local/share/skill-tokens-venv
 uv pip install --python ~/.local/share/skill-tokens-venv/bin/python tiktoken
 ```
-
-### Windows (PowerShell)
 ```powershell
-git clone https://github.com/m7mod22/mahmod-skills-pack.git "$env:USERPROFILE\.gemini\config\plugins\conversation-history"
+# Windows
+uv venv "$env:USERPROFILE\.local\share\skill-tokens-venv"
+uv pip install --python "$env:USERPROFILE\.local\share\skill-tokens-venv\Scripts\python.exe" tiktoken
 ```
-*(Note: On Windows, the portable project setup, `rules/AGENTS.md`, and `history_tool.py` work out of the box; `install.sh` and the optional `hooks.json` `sh -c` lifecycle hooks are Unix-oriented.)*
 
 ---
 

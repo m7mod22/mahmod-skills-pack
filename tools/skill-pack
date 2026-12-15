@@ -8,15 +8,19 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-_VENV_PY = Path.home() / ".local" / "share" / "skill-tokens-venv" / "bin" / "python"
+_VENV_DIR = Path.home() / ".local" / "share" / "skill-tokens-venv"
+_VENV_PY = _VENV_DIR / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
 try:
     import tiktoken  # type: ignore
 except ImportError:
     if _VENV_PY.is_file() and os.environ.get("_SKILL_PACK_REEXEC") != "1":
         os.environ["_SKILL_PACK_REEXEC"] = "1"
+        if os.name == "nt":
+            raise SystemExit(subprocess.call([str(_VENV_PY), *sys.argv]))
         os.execv(str(_VENV_PY), [str(_VENV_PY), *sys.argv])
     tiktoken = None
 

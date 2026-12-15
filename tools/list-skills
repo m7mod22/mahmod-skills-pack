@@ -17,7 +17,7 @@ ROOTS = [
 
 
 def description(path):
-    text = path.read_text(errors="ignore")
+    text = path.read_text(encoding="utf-8", errors="replace")
     m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
     if not m:
         return ""

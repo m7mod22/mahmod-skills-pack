@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Manage toggleable skill packs in ~/.gemini/config/skills."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+_VENV_PY = Path.home() / ".local" / "share" / "skill-tokens-venv" / "bin" / "python"
+try:
+    import tiktoken  # type: ignore
+except ImportError:
+    if _VENV_PY.is_file() and os.environ.get("_SKILL_PACK_REEXEC") != "1":
+        os.environ["_SKILL_PACK_REEXEC"] = "1"
+        os.execv(str(_VENV_PY), [str(_VENV_PY), *sys.argv])
+    tiktoken = None
+
+HOME = Path.home()
+ACTIVE_DIR = HOME / ".gemini" / "config" / "skills"
+DISABLED_PACKS_DIR = HOME / "skills-disabled" / "packs"
+CONFIG_FILE = HOME / ".config" / "skill-packs.json"
+
+
+def load_packs() -> dict[str, list[str]]:
+    if not CONFIG_FILE.is_file():
+        print(f"Pack config not found: {CONFIG_FILE}", file=sys.stderr)
+        sys.exit(1)
+    return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+
+
+def skill_desc_tokens(enc: object | None, skill_dir: Path) -> int:
+    md = skill_dir / "SKILL.md"
+    if not md.is_file():
+        return 0
+    text = md.read_text(encoding="utf-8", errors="replace")
+    m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
+    if not m:
+        return 0
+    dm = re.search(r"description:\s*(.+?)(?:\n[a-zA-Z_-]+:|\Z)", m.group(1), re.S)
+    if not dm:
+        return 0
+    payload = f"{skill_dir.name}: {dm.group(1).strip()}"
+    if enc is None:
+        return len(payload) // 4
+    return len(enc.encode(payload, disallowed_special=()))
+
+
+def move_skill(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.move(str(src), str(dst))
+
+
+def enable_pack(pack: str, skills: list[str]) -> int:
+    moved = 0
+    for name in skills:
+        active = ACTIVE_DIR / name
+        disabled = DISABLED_PACKS_DIR / pack / name
+        if active.is_dir():
+            continue
+        if disabled.is_dir():
+            move_skill(disabled, active)
+            moved += 1
+    return moved
+
+
+def disable_pack(pack: str, skills: list[str]) -> int:
+    moved = 0
+    for name in skills:
+        active = ACTIVE_DIR / name
+        disabled = DISABLED_PACKS_DIR / pack / name
+        if active.is_dir():
+            move_skill(active, disabled)
+            moved += 1
+    return moved
+
+
+def cmd_status(packs: dict[str, list[str]]) -> int:
+    enc = tiktoken.get_encoding("o200k_base") if tiktoken is not None else None
+    print(f"{'Pack':<20} {'State':<10} {'Active':>7} {'DescTok':>9}  Skills")
+    print("-" * 82)
+    active_tok_total = 0
+    for pack, skills in packs.items():
+        active_cnt = 0
+        disabled_cnt = 0
+        pack_tok = 0
+        for name in skills:
+            a = ACTIVE_DIR / name
+            d = DISABLED_PACKS_DIR / pack / name
+            if a.is_dir():
+                active_cnt += 1
+                pack_tok += skill_desc_tokens(enc, a)
+            elif d.is_dir():
+                disabled_cnt += 1
+                pack_tok += skill_desc_tokens(enc, d)
+        total = len(skills)
+        if active_cnt == total:
+            state = "enabled"
+            active_tok_total += pack_tok
+        elif active_cnt == 0 and disabled_cnt > 0:
+            state = "disabled"
+        elif active_cnt > 0:
+            state = "partial"
+            active_tok_total += sum(
+                skill_desc_tokens(enc, ACTIVE_DIR / n) for n in skills if (ACTIVE_DIR / n).is_dir()
+            )
+        else:
+            state = "missing"
+        preview = ", ".join(skills[:3]) + (f", +{total - 3}" if total > 3 else "")
+        print(f"{pack:<20} {state:<10} {f'{active_cnt}/{total}':>7} {pack_tok:>9,}  {preview}")
+
+    known = {s for sl in packs.values() for s in sl}
+    orphans = [p.name for p in sorted(ACTIVE_DIR.iterdir()) if p.is_dir() and p.name not in known]
+    print("-" * 82)
+    tok_label = "o200k_base" if enc is not None else "~chars/4 est."
+    print(f"Active config desc tokens/turn: {active_tok_total:,} ({tok_label})")
+    if orphans:
+        print(f"Unassigned active skills ({len(orphans)}): {', '.join(orphans)}")
+    return 0
+
+
+def main() -> int:
+    packs = load_packs()
+    ap = argparse.ArgumentParser(description="Enable/disable Antigravity skill packs.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show status and token cost of each pack")
+    p_en = sub.add_parser("enable", help="Enable one or more packs")
+    p_en.add_argument("packs", nargs="+")
+
+    p_dis = sub.add_parser("disable", help="Disable one or more packs")
+    p_dis.add_argument("packs", nargs="+")
+    p_dis.add_argument("--force", action="store_true", help="Allow disabling core")
+
+    p_only = sub.add_parser("only", help="Enable only core + specified pack(s)")
+    p_only.add_argument("packs", nargs="+")
+
+    sub.add_parser("minimal", help="Enable only core; disable all other packs")
+    sub.add_parser("all", help="Enable all packs except context-mode-dups")
+
+    args = ap.parse_args()
+
+    if args.cmd == "status":
+        return cmd_status(packs)
+
+    if args.cmd in {"enable", "disable", "only"}:
+        unknown = [p for p in args.packs if p not in packs]
+        if unknown:
+            print(f"Unknown pack(s): {', '.join(unknown)}. Valid: {', '.join(packs)}", file=sys.stderr)
+            return 1
+
+    if args.cmd == "enable":
+        for p in args.packs:
+            n = enable_pack(p, packs[p])
+            print(f"Enabled {p} ({n} skill(s) moved)")
+    elif args.cmd == "disable":
+        for p in args.packs:
+            if p == "core" and not args.force:
+                print("Refusing to disable 'core' without --force.", file=sys.stderr)
+                return 1
+            n = disable_pack(p, packs[p])
+            print(f"Disabled {p} ({n} skill(s) moved)")
+    elif args.cmd == "minimal":
+        enable_pack("core", packs["core"])
+        for p, sl in packs.items():
+            if p != "core":
+                n = disable_pack(p, sl)
+                if n:
+                    print(f"Disabled {p} ({n} skill(s) moved)")
+        print("Profile set to: minimal (core only)")
+    elif args.cmd == "only":
+        keep = {"core", *args.packs}
+        for p in keep:
+            n = enable_pack(p, packs[p])
+            if n:
+                print(f"Enabled {p} ({n} skill(s) moved)")
+        for p, sl in packs.items():
+            if p not in keep:
+                n = disable_pack(p, sl)
+                if n:
+                    print(f"Disabled {p} ({n} skill(s) moved)")
+        print(f"Profile set to: {', '.join(sorted(keep))}")
+    elif args.cmd == "all":
+        for p, sl in packs.items():
+            if p == "context-mode-dups":
+                disable_pack(p, sl)
+            else:
+                n = enable_pack(p, sl)
+                if n:
+                    print(f"Enabled {p} ({n} skill(s) moved)")
+        print("Profile set to: all (excluding context-mode-dups)")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

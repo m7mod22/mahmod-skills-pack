@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CANDIDATES=(
+  "$HOME/.gemini/config/skills/skill-collision-audit/scripts/audit.py"
+  "$HOME/skills-disabled/packs/meta/skill-collision-audit/scripts/audit.py"
+  "$HOME/.gemini/config/plugins/conversation-history/custom-skills/skill-collision-audit/scripts/audit.py"
+)
+
+for script in "${CANDIDATES[@]}"; do
+  if [ -f "$script" ]; then
+    exec python3 "$script" "$@"
+  fi
+done
+
+echo "skill-collision-audit/scripts/audit.py not found." >&2
+exit 1

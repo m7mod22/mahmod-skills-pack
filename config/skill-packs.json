@@ -1,0 +1,91 @@
+{
+  "core": [
+    "using-superpowers",
+    "brainstorming",
+    "writing-plans",
+    "executing-plans",
+    "systematic-debugging",
+    "test-driven-development",
+    "verification-before-completion",
+    "finishing-a-development-branch",
+    "using-git-worktrees",
+    "requesting-code-review",
+    "receiving-code-review",
+    "graphify",
+    "ponytail",
+    "ponytail-review",
+    "ponytail-audit",
+    "skill-pack-router"
+  ],
+  "kicad": [
+    "kicad-core",
+    "kicad-10-workflow",
+    "kicad-highcurrent",
+    "kicad-highspeed",
+    "kicad-newpart",
+    "kicad-rf-lowpower",
+    "pcb-routing-best-practices",
+    "kicad",
+    "spice",
+    "emc",
+    "bom",
+    "datasheets",
+    "jlcpcb",
+    "lcsc",
+    "digikey",
+    "mouser",
+    "element14",
+    "pcbway"
+  ],
+  "pcb-pipeline": [
+    "pcb-setup",
+    "project-init",
+    "circuit-design",
+    "component-preparing",
+    "component-selecting-CN",
+    "component-selecting-JP",
+    "draw-schematic",
+    "check-schematic",
+    "draw-pcb",
+    "check-pcb",
+    "pcb-release"
+  ],
+  "embedded": [
+    "embedded-micro",
+    "embedded-triage",
+    "kicad-schematic",
+    "read-telemetry",
+    "sensor-calibration"
+  ],
+  "ros2": [
+    "robot-bringup",
+    "robotics-testing",
+    "ros2-engineering-skills"
+  ],
+  "qt": [
+    "qt-cpp-review",
+    "qt-qml-review",
+    "qt-qml",
+    "qt-ui-design"
+  ],
+  "security": [
+    "security-and-hardening",
+    "constraint-driven-development",
+    "observability-and-instrumentation",
+    "performance-optimization",
+    "ci-cd-and-automation"
+  ],
+  "architecture": [
+    "spec-driven-development",
+    "source-driven-development",
+    "api-and-interface-design",
+    "documentation-and-adrs",
+    "deprecation-and-migration",
+    "git-workflow-and-versioning"
+  ],
+  "meta": [
+    "find-skills",
+    "skill-creator",
+    "skill-collision-audit"
+  ]
+}

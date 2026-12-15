@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Exact tiktoken token tracker for Antigravity skills (static & live session view)."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+import time
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+_VENV_PY = Path.home() / ".local" / "share" / "skill-tokens-venv" / "bin" / "python"
+try:
+    import tiktoken
+except ImportError:
+    if _VENV_PY.is_file() and os.environ.get("_SKILL_TOKENS_REEXEC") != "1":
+        os.environ["_SKILL_TOKENS_REEXEC"] = "1"
+        os.execv(str(_VENV_PY), [str(_VENV_PY), *sys.argv])
+    print(
+        "Missing 'tiktoken'. Install it with:\n"
+        "  uv venv ~/.local/share/skill-tokens-venv && "
+        "uv pip install --python ~/.local/share/skill-tokens-venv/bin/python tiktoken",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+HOME = Path.home()
+BRAIN_DIR = HOME / ".gemini" / "antigravity" / "brain"
+
+SKILL_ROOTS = [
+    ("config", HOME / ".gemini" / "config" / "skills"),
+    ("agents", HOME / ".agents" / "skills"),
+    ("builtin", HOME / ".gemini" / "antigravity" / "builtin" / "skills"),
+    ("plugins", HOME / ".gemini" / "config" / "plugins"),
+]
+
+
+def unquote(val: object) -> str:
+    if val is None:
+        return ""
+    s = str(val)
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            return str(json.loads(s))
+        except Exception:
+            return s.strip('"')
+    return s
+
+
+def parse_int(val: object) -> int | None:
+    s = unquote(val).strip()
+    if not s:
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        return None
+
+
+def find_skill_dirs() -> list[tuple[str, str, Path]]:
+    """Return list of (source_label, skill_name, skill_dir)."""
+    found: list[tuple[str, str, Path]] = []
+    seen_paths: set[Path] = set()
+    for label, root in SKILL_ROOTS:
+        if not root.is_dir():
+            continue
+        pattern = "*/*/SKILL.md" if label == "plugins" else "*/SKILL.md"
+        if label == "plugins":
+            # plugins/<plugin>/skills/<skill>/SKILL.md
+            candidates = glob.glob(str(root / "*" / "skills" / "*" / "SKILL.md"))
+        else:
+            candidates = glob.glob(str(root / pattern))
+        for p in sorted(candidates):
+            skill_dir = Path(p).parent
+            real = skill_dir.resolve()
+            if real in seen_paths:
+                continue
+            seen_paths.add(real)
+            found.append((label, skill_dir.name, skill_dir))
+    return found
+
+
+def extract_frontmatter_desc(text: str) -> str:
+    m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
+    if not m:
+        return ""
+    fm = m.group(1)
+    dm = re.search(r"description:\s*(.+?)(?:\n[a-zA-Z_-]+:|\Z)", fm, re.S)
+    return dm.group(1).strip() if dm else ""
+
+
+def count_tokens(enc: tiktoken.Encoding, text: str) -> int:
+    return len(enc.encode(text, disallowed_special=()))
+
+
+def dir_text_tokens(enc: tiktoken.Encoding, skill_dir: Path) -> int:
+    total = 0
+    for p in skill_dir.rglob("*"):
+        if p.is_file() and p.suffix in {".md", ".txt", ".py", ".sh", ".json", ".yaml", ".yml"}:
+            try:
+                total += count_tokens(enc, p.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+    return total
+
+
+def print_skills_report(enc: tiktoken.Encoding, top: int | None = None) -> None:
+    rows = []
+    for label, name, sdir in find_skill_dirs():
+        skill_md = sdir / "SKILL.md"
+        text = skill_md.read_text(encoding="utf-8", errors="replace")
+        desc = extract_frontmatter_desc(text)
+        desc_tok = count_tokens(enc, f"{name}: {desc}") if desc else 0
+        full_tok = count_tokens(enc, text)
+        all_tok = dir_text_tokens(enc, sdir)
+        rows.append((desc_tok, full_tok, all_tok, len(text.splitlines()), name, label))
+
+    rows_by_full = sorted(rows, key=lambda r: r[1], reverse=True)
+    if top:
+        rows_by_full = rows_by_full[:top]
+
+    total_desc = sum(r[0] for r in rows)
+    print(f"Encoding: {enc.name} | Active unique skills: {len(rows)} | Always-loaded desc total: {total_desc:,} tok/turn\n")
+    print(f"{'Skill':<34} {'Src':<8} {'Desc':>7} {'SKILL.md':>9} {'FullDir':>9} {'Lines':>6}")
+    print("-" * 78)
+    for desc_tok, full_tok, all_tok, lines, name, label in rows_by_full:
+        print(f"{name:<34} {label:<8} {desc_tok:>7,} {full_tok:>9,} {all_tok:>9,} {lines:>6,}")
+
+
+def list_transcripts() -> list[Path]:
+    paths = [
+        Path(p)
+        for p in glob.glob(str(BRAIN_DIR / "*" / ".system_generated" / "logs" / "transcript.jsonl"))
+    ]
+    return sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def extract_skill_from_path(file_path: str) -> tuple[str, str] | None:
+    """If file_path is inside a .../skills/<skill_name>/... folder, return (skill_name, rel_file)."""
+    parts = Path(file_path).parts
+    for i, part in enumerate(parts):
+        if part == "skills" and i + 1 < len(parts):
+            skill_name = parts[i + 1]
+            rel = "/".join(parts[i + 2 :]) if i + 2 < len(parts) else ""
+            return skill_name, rel
+    return None
+
+
+def read_slice_tokens(enc: tiktoken.Encoding, path: str, start: int | None, end: int | None) -> int:
+    p = Path(path)
+    if not p.is_file():
+        return 0
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    except OSError:
+        return 0
+    s_idx = max(0, (start - 1)) if start else 0
+    e_idx = end if end else len(lines)
+    return count_tokens(enc, "".join(lines[s_idx:e_idx]))
+
+
+def analyze_session(enc: tiktoken.Encoding, transcript: Path) -> dict:
+    conv_id = transcript.parent.parent.parent.name
+    turns = 0
+    total_in = 0
+    total_cache = 0
+    total_out = 0
+    models: set[str] = set()
+    skill_reads: dict[str, dict] = defaultdict(lambda: {"reads": 0, "tokens": 0, "files": set()})
+
+    with transcript.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("type") != "PLANNER_RESPONSE":
+                continue
+            turns += 1
+            total_in += int(ev.get("input_tokens") or 0)
+            total_cache += int(ev.get("cache_read_tokens") or 0)
+            total_out += int(ev.get("output_tokens") or 0)
+            if ev.get("model"):
+                models.add(str(ev["model"]))
+            for tc in ev.get("tool_calls") or []:
+                if tc.get("name") != "read_file":
+                    continue
+                args = tc.get("args") or tc.get("arguments") or {}
+                fpath = unquote(args.get("Path"))
+                match = extract_skill_from_path(fpath)
+                if not match:
+                    continue
+                skill_name, rel = match
+                toks = read_slice_tokens(
+                    enc,
+                    fpath,
+                    parse_int(args.get("StartLine")),
+                    parse_int(args.get("EndLine")),
+                )
+                skill_reads[skill_name]["reads"] += 1
+                skill_reads[skill_name]["tokens"] += toks
+                skill_reads[skill_name]["files"].add(rel or "SKILL.md")
+
+    desc_per_turn = 0
+    for _, name, sdir in find_skill_dirs():
+        desc = extract_frontmatter_desc((sdir / "SKILL.md").read_text(encoding="utf-8", errors="replace"))
+        if desc:
+            desc_per_turn += count_tokens(enc, f"{name}: {desc}")
+
+    return {
+        "conv_id": conv_id,
+        "turns": turns,
+        "models": sorted(models),
+        "input_tokens": total_in,
+        "cache_read_tokens": total_cache,
+        "output_tokens": total_out,
+        "desc_per_turn": desc_per_turn,
+        "skill_reads": skill_reads,
+        "mtime": transcript.stat().st_mtime,
+    }
+
+
+def render_session(data: dict, enc_name: str) -> str:
+    lines = []
+    ts = datetime.fromtimestamp(data["mtime"]).strftime("%Y-%m-%d %H:%M:%S")
+    lines.append(f"Session : {data['conv_id']}  (updated {ts})")
+    lines.append(f"Tokenizer: {enc_name} | Planner steps: {data['turns']} | Models: {', '.join(data['models']) or '-'}")
+    lines.append(
+        f"Session API tokens -> input: {data['input_tokens']:,} | cache_read: {data['cache_read_tokens']:,} | output: {data['output_tokens']:,}"
+    )
+    est_desc_total = data["desc_per_turn"] * data["turns"]
+    lines.append(
+        f"Skill descriptions -> {data['desc_per_turn']:,} tok/step x {data['turns']} steps = {est_desc_total:,} tok (usually prompt-cached)"
+    )
+    lines.append("")
+    if not data["skill_reads"]:
+        lines.append("No skills activated via read_file in this session yet.")
+    else:
+        lines.append(f"{'Activated Skill':<32} {'Reads':>6} {'Loaded Tok':>12} {'Files'}")
+        lines.append("-" * 78)
+        total_loaded = 0
+        for name, info in sorted(data["skill_reads"].items(), key=lambda kv: kv[1]["tokens"], reverse=True):
+            total_loaded += info["tokens"]
+            files_str = ", ".join(sorted(info["files"]))
+            lines.append(f"{name:<32} {info['reads']:>6} {info['tokens']:>12,}  {files_str}")
+        lines.append("-" * 78)
+        lines.append(f"{'Total on-demand skill tokens':<32} {'':>6} {total_loaded:>12,}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Exact tiktoken token viewer for Antigravity skills.")
+    ap.add_argument("--session", "-s", help="Conversation ID (defaults to latest active session)")
+    ap.add_argument("--list-sessions", "-l", action="store_true", help="List recent sessions")
+    ap.add_argument("--skills", action="store_true", help="Show static exact token sizes for all installed skills")
+    ap.add_argument("--top", type=int, help="Limit --skills output to top N")
+    ap.add_argument("--watch", "-w", action="store_true", help="Live-refresh session view")
+    ap.add_argument("--interval", type=float, default=2.0, help="Refresh interval in seconds (default: 2.0)")
+    ap.add_argument("--encoding", "-e", default="o200k_base", help="tiktoken encoding (default: o200k_base)")
+    args = ap.parse_args()
+
+    enc = tiktoken.get_encoding(args.encoding)
+
+    if args.skills:
+        print_skills_report(enc, args.top)
+        return 0
+
+    transcripts = list_transcripts()
+    if args.list_sessions:
+        for t in transcripts[:15]:
+            cid = t.parent.parent.parent.name
+            ts = datetime.fromtimestamp(t.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            print(f"{cid}  ({ts})")
+        return 0
+
+    if args.session:
+        target = BRAIN_DIR / args.session / ".system_generated" / "logs" / "transcript.jsonl"
+        if not target.is_file():
+            print(f"Transcript not found: {target}", file=sys.stderr)
+            return 1
+    else:
+        if not transcripts:
+            print("No session transcripts found.", file=sys.stderr)
+            return 1
+        target = transcripts[0]
+
+    if not args.watch:
+        print(render_session(analyze_session(enc, target), enc.name))
+        return 0
+
+    try:
+        while True:
+            out = render_session(analyze_session(enc, target), enc.name)
+            sys.stdout.write("\033[2J\033[H" + out + "\n\n[Ctrl+C to exit]\n")
+            sys.stdout.flush()
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

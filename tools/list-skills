@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""list-skills: show every installed Antigravity skill.
+
+  list-skills            names + short descriptions
+  list-skills --names    names only, in columns
+  list-skills --width 160   longer descriptions
+"""
+import argparse
+import re
+import shutil
+from pathlib import Path
+
+ROOTS = [
+    Path.home() / ".gemini/config/skills",
+    Path.home() / ".gemini/antigravity/skills",
+]
+
+
+def description(path):
+    text = path.read_text(errors="ignore")
+    m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
+    if not m:
+        return ""
+    val, key = "", None
+    for line in m.group(1).splitlines():
+        km = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if km and not line.startswith((" ", "\t")):
+            key = km.group(1)
+            if key == "description":
+                val = km.group(2).strip()
+        elif key == "description":
+            val += " " + line.strip()
+    return re.sub(r"^[>|][-+]?\s*", "", val).strip("\"' ")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--names", action="store_true", help="names only")
+    ap.add_argument("--width", type=int, default=100, help="max description length")
+    args = ap.parse_args()
+
+    total = 0
+    for root in ROOTS:
+        skills = sorted(p for p in root.iterdir() if (p / "SKILL.md").is_file()) if root.is_dir() else []
+        print(f"\n{root}  ({len(skills)} skills)")
+        total += len(skills)
+        if args.names:
+            names = [p.name for p in skills]
+            if names:
+                col = max(len(n) for n in names) + 2
+                per_row = max(1, shutil.get_terminal_size((100, 20)).columns // col)
+                for i in range(0, len(names), per_row):
+                    print("  " + "".join(n.ljust(col) for n in names[i:i + per_row]).rstrip())
+        else:
+            for p in skills:
+                d = description(p / "SKILL.md")
+                d = (d[: args.width] + "…") if len(d) > args.width else d
+                print(f"  {p.name} — {d}")
+    print(f"\nTotal: {total} skills")
+
+
+if __name__ == "__main__":
+    main()
